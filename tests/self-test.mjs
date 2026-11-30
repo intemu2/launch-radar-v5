@@ -96,12 +96,52 @@ async function main() {
   }
   console.log(`board: ${rows.length} rows, ranks 1..N, implied never rises, watchlist ${board.watchlist_covered}/${board.watchlist_total}, total implied $${board.total_implied_usd.toLocaleString("en-US")}`);
 
+  // v5 board fingerprint: the model output must not move while the
+  // dashboard or the docs are rewritten. The board checksum below is the
+  // v5 board (pooled categories, lambda 30); if it changes, the model
+  // changed, and the entry is a different board.
+  const boardHash = await sha256(join(out1, "board.json"));
+  if (!boardHash.startsWith("fd5b4692ce4b8015")) {
+    fail(`board checksum moved: ${boardHash.slice(0, 16)} (expected fd5b4692ce4b8015)`);
+  }
+  console.log(`board checksum: ${boardHash.slice(0, 16)} (v5 fingerprint OK)`);
+
+  // Top row and verdict mix of the v5 board, as chosen by the dual
+  // held-out test. A move here means the model, not the docs, changed.
+  const top = rows[0];
+  if (top.slug !== "polymarket-international") fail(`top row is ${top.slug}, expected polymarket-international`);
+  if (Math.abs(top.implied_value_usd - 24985856) / 24985856 > 0.005) {
+    fail(`top implied ${top.implied_value_usd} moved more than 0.5% from 24985856`);
+  }
+  console.log(`top row: ${top.slug} $${top.implied_value_usd.toLocaleString("en-US")} implied`);
+  const wantVerdicts = { FARM: 9, MARGINAL: 69, THIN: 38, SKIP: 82 };
+  const gotVerdicts = board.verdict_counts || {};
+  for (const [k, v] of Object.entries(wantVerdicts)) {
+    if (gotVerdicts[k] !== v) fail(`verdict ${k} is ${gotVerdicts[k]}, expected ${v}`);
+  }
+  console.log(`verdicts: FARM ${gotVerdicts.FARM} / MARGINAL ${gotVerdicts.MARGINAL} / THIN ${gotVerdicts.THIN} / SKIP ${gotVerdicts.SKIP}`);
+
   const dashDir = join(out1, "dashboard");
   const names = (await readdir(dashDir)).filter((n) => /\.(js|css|html|md)$/.test(n));
   let sourceBytes = 0;
   for (const n of names) sourceBytes += (await stat(join(dashDir, n))).size;
   console.log(`dashboard source: ${sourceBytes} bytes (${names.join(", ")})`);
   if (sourceBytes >= 65536) fail(`dashboard source ${sourceBytes} >= 65536 (dossier text cap)`);
+
+  // The generated dashboard must carry the fitted model (the build
+  // injects it where the source says __MODEL_JSON__) and must make no
+  // network requests: the page is fully offline by rule.
+  const genAppJs = await readFile(join(dashDir, "app.js"), "utf8");
+  if (genAppJs.includes("__MODEL_JSON__")) fail("generated app.js still carries the __MODEL_JSON__ placeholder");
+  if (/fetch\s*\(|XMLHttpRequest|new WebSocket/.test(genAppJs)) {
+    fail("generated app.js makes network requests");
+  }
+  const srcAppJs = await readFile(join(repo, "dashboard", "app.js"), "utf8");
+  if (!srcAppJs.includes("__MODEL_JSON__")) fail("source dashboard/app.js lost its __MODEL_JSON__ placeholder");
+  if (/fetch\s*\(|XMLHttpRequest|new WebSocket/.test(srcAppJs)) {
+    fail("source dashboard/app.js makes network requests");
+  }
+  console.log("dashboard: model injected, no network calls in source or generated app.js");
 
   const shotDir = join(out1, "screenshots");
   if (await exists(shotDir)) {
